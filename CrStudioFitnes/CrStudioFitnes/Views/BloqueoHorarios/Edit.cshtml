@@ -18,7 +18,8 @@
                     </div>
 
                     <form asp-action="Edit" method="post" novalidate>
-                        <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+                        <div asp-validation-summary="ModelOnly" class="text-danger mb-3" role="alert"></div>
+                        <div id="avisoReservasBloqueo" class="alert alert-warning d-none" role="status" aria-live="polite"></div>
 
                         <input type="hidden" asp-for="IdBloqueoHorario" />
 
@@ -30,13 +31,14 @@
                                     <label asp-for="Fecha">Fecha</label>
                                 </div>
                                 <span asp-validation-for="Fecha" class="text-danger"></span>
+                                <div class="form-text">Dejala vacía para bloquear una hora todos los días.</div>
                             </div>
 
                             <!-- Hora -->
                             <div class="col-12 col-md-6">
                                 <div class="form-floating">
                                     <select asp-for="IdHora" class="form-select" asp-items="ViewBag.IdHora">
-                                        <option value="">Seleccione una hora</option>
+                                        <option value="">Todas las horas (día completo)</option>
                                     </select>
                                     <label asp-for="IdHora">Hora</label>
                                 </div>
@@ -97,4 +99,5 @@
 
 @section Scripts {
     <partial name="_ValidationScriptsPartial" />
+    <partial name="_AvisoReservas" />
 }
