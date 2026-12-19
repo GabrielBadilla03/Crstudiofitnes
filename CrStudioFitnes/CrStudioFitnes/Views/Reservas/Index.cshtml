@@ -521,7 +521,7 @@
                 <div class="text-center mb-2">
                     <div class="fw-semibold" id="modalFechaTxt"></div>
                     <div class="text-muted small" id="modalAyudaTxt">
-                        Elegí una hora disponible.
+                        Elegí una hora disponible con al menos 1 hora de anticipación.
                     </div>
                     <div class="small text-primary mt-1 d-none"
                          id="modalUsuarioObjetivoTxt"></div>
@@ -2747,7 +2747,7 @@
                                     );
                             }
 
-                            const res = await fetch(url);
+                            const res = await fetch(url, { cache: "no-store" });
                             const data =
                                 await leerJsonSeguro(res);
 
@@ -2759,7 +2759,7 @@
                             }
 
                             ayudaTxt.textContent =
-                                'Elegí una hora disponible.';
+                                'Elegí una hora disponible con al menos 1 hora de anticipación.';
 
                             resetSeleccionHora();
 
@@ -2817,6 +2817,13 @@
                                     buttonHora.classList.add(
                                         'cr-hour-disabled'
                                     );
+                                    buttonHora.title = h.motivoNoDisponible || 'Hora no disponible.';
+                                }
+
+                                if (h.fueraDeTiempo) {
+                                    buttonHora.textContent += ' — Cerrada';
+                                    buttonHora.setAttribute('aria-label',
+                                        h.etiqueta + ': ' + h.motivoNoDisponible);
                                 }
 
                                 if (h.esMia) {
@@ -2829,7 +2836,7 @@
                                             ? `El usuario tiene ${reservasUsuario} reserva(s) en esta hora. `
                                               + `Puede reservar hasta ${limiteUsuario}. `
                                               + `Cupos disponibles: ${cuposDisponibles}.`
-                                            : 'El usuario alcanzó su límite o la hora está llena.';
+                                            : h.motivoNoDisponible || 'Hora no disponible.';
                                 }
 
                                 buttonHora.disabled =
@@ -2860,6 +2867,8 @@
                                             h.etiqueta
                                             || buttonHora.textContent
                                             || '';
+
+                                        horasMsg.textContent = h.motivoNoDisponible || '';
 
                                         if (btnReservar) {
                                             btnReservar.disabled =

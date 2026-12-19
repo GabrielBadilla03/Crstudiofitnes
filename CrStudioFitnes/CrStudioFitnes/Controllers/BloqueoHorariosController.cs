@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
+using System.Data;
 
 namespace CrStudioFitnes.Controllers
 {
@@ -45,22 +46,17 @@ namespace CrStudioFitnes.Controllers
             BloqueoHorario bloqueoHorario)
         {
             NormalizarBloqueo(bloqueoHorario);
-
-            await ValidarBloqueoAsync(
-                bloqueoHorario,
-                excluirId: null);
+            bloqueoHorario.Activo = true;
 
             if (ModelState.IsValid)
             {
-                bloqueoHorario.Activo = true;
-
                 try
                 {
-                    _context.BloqueosHorarios.Add(bloqueoHorario);
-                    await _context.SaveChangesAsync();
-
-                    TempData["Ok"] = "Bloqueo creado correctamente.";
-                    return RedirectToAction(nameof(Index));
+                    if (await GuardarBloqueoAsync(bloqueoHorario, excluirId: null))
+                    {
+                        TempData["Ok"] = "Bloqueo creado correctamente.";
+                        return RedirectToAction(nameof(Index));
+                    }
                 }
                 catch (DbUpdateException)
                 {
@@ -104,30 +100,15 @@ namespace CrStudioFitnes.Controllers
 
             NormalizarBloqueo(bloqueoHorario);
 
-            await ValidarBloqueoAsync(
-                bloqueoHorario,
-                excluirId: bloqueoHorario.IdBloqueoHorario);
-
             if (ModelState.IsValid)
             {
-                var existente = await _context.BloqueosHorarios
-                    .FirstOrDefaultAsync(
-                        b => b.IdBloqueoHorario == id);
-
-                if (existente == null)
-                    return NotFound();
-
-                existente.Fecha = bloqueoHorario.Fecha;
-                existente.IdHora = bloqueoHorario.IdHora;
-                existente.Motivo = bloqueoHorario.Motivo;
-                existente.Activo = bloqueoHorario.Activo;
-
                 try
                 {
-                    await _context.SaveChangesAsync();
-
-                    TempData["Ok"] = "Bloqueo actualizado correctamente.";
-                    return RedirectToAction(nameof(Index));
+                    if (await GuardarBloqueoAsync(bloqueoHorario, excluirId: id))
+                    {
+                        TempData["Ok"] = "Bloqueo actualizado correctamente.";
+                        return RedirectToAction(nameof(Index));
+                    }
                 }
                 catch (DbUpdateConcurrencyException)
                 {
@@ -188,6 +169,98 @@ namespace CrStudioFitnes.Controllers
             return RedirectToAction(nameof(Index));
         }
 
+        // Avisar al gestor al seleccionar una fecha/hora, sin modificar datos.
+        [HttpGet]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> GetConflictos(DateTime? fecha, int? idHora)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(new { message = "La fecha o la hora no son válidas." });
+
+            var cantidad = await ContarReservasEnConflictoAsync(fecha, idHora);
+            return Json(new { cantidad, message = MensajeConflicto(cantidad) });
+        }
+
+        private async Task<bool> GuardarBloqueoAsync(BloqueoHorario bloqueo, int? excluirId)
+        {
+            var strategy = _context.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
+            {
+                // La reserva usa el mismo aislamiento: comprobar y guardar en una sola transacción.
+                _context.ChangeTracker.Clear();
+                await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+                await ValidarBloqueoAsync(bloqueo, excluirId);
+                if (!ModelState.IsValid)
+                    return false;
+
+                if (excluirId.HasValue)
+                {
+                    var existente = await _context.BloqueosHorarios
+                        .FirstOrDefaultAsync(b => b.IdBloqueoHorario == excluirId.Value);
+
+                    if (existente == null)
+                        throw new DbUpdateConcurrencyException("No se encontró el bloqueo.");
+
+                    existente.Fecha = bloqueo.Fecha;
+                    existente.IdHora = bloqueo.IdHora;
+                    existente.Motivo = bloqueo.Motivo;
+                    existente.Activo = bloqueo.Activo;
+                }
+                else
+                {
+                    _context.BloqueosHorarios.Add(new BloqueoHorario
+                    {
+                        Fecha = bloqueo.Fecha,
+                        IdHora = bloqueo.IdHora,
+                        Motivo = bloqueo.Motivo,
+                        Activo = bloqueo.Activo
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+                await tx.CommitAsync();
+                return true;
+            });
+        }
+
+        private async Task<int> ContarReservasEnConflictoAsync(DateTime? fecha, int? idHora)
+        {
+            if (!fecha.HasValue && !idHora.HasValue)
+                return 0;
+
+            var reservas = _context.Reservas.AsNoTracking().Where(r => r.Activa);
+
+            if (fecha.HasValue)
+            {
+                var dia = fecha.Value.Date;
+                reservas = reservas.Where(r => r.Fecha == dia);
+            }
+            else
+            {
+                // Un bloqueo global por hora afecta reservas futuras, no las históricas.
+                var ahora = HorarioReservas.AhoraCostaRica;
+                var hoy = ahora.Date;
+                var horaActual = ahora.TimeOfDay;
+                reservas = reservas.Where(r => r.Fecha > hoy
+                    || (r.Fecha == hoy && r.HoraReserva.Hora >= horaActual));
+            }
+
+            if (idHora.HasValue)
+            {
+                var hora = idHora.Value;
+                reservas = reservas.Where(r => r.IdHora == hora);
+            }
+
+            return await reservas.CountAsync();
+        }
+
+        private static string? MensajeConflicto(int cantidad) =>
+            cantidad == 0 ? null
+                : cantidad == 1
+                    ? "Ya existe una reserva activa para la fecha u hora seleccionada. No se puede guardar el bloqueo."
+                    : $"Ya existen {cantidad} reservas activas para la fecha u hora seleccionada. No se puede guardar el bloqueo.";
+
         private async Task ValidarBloqueoAsync(
             BloqueoHorario bloqueo,
             int? excluirId)
@@ -202,6 +275,14 @@ namespace CrStudioFitnes.Controllers
 
             if (bloqueo.Fecha.HasValue)
                 bloqueo.Fecha = bloqueo.Fecha.Value.Date;
+
+            // No se impide desactivar un bloqueo existente.
+            if (!bloqueo.Activo)
+                return;
+
+            var cantidad = await ContarReservasEnConflictoAsync(bloqueo.Fecha, bloqueo.IdHora);
+            if (cantidad > 0)
+                ModelState.AddModelError(string.Empty, MensajeConflicto(cantidad)!);
 
             IQueryable<BloqueoHorario> query =
                 _context.BloqueosHorarios
