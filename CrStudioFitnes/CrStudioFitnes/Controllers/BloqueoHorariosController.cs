@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 using System;
-using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -46,7 +46,7 @@ namespace CrStudioFitnes.Controllers
                 "Etiqueta"
             );
 
-            return View();
+            return View(new BloqueoHorario());
         }
 
         // POST: BloqueoHorarios/Create
@@ -56,12 +56,8 @@ namespace CrStudioFitnes.Controllers
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> Create([Bind("IdBloqueoHorario,Fecha,IdHora,Motivo,Activo")] BloqueoHorario bloqueoHorario)
         {
-            if (ModelState.IsValid)
-            {
-                _context.Add(bloqueoHorario);
-                await _context.SaveChangesAsync();
+            if (ModelState.IsValid && await GuardarBloqueoAsync(bloqueoHorario, esNuevo: true))
                 return RedirectToAction(nameof(Index));
-            }
 
             ViewData["IdHora"] = new SelectList(
                 _context.HorasReserva
@@ -108,8 +104,8 @@ namespace CrStudioFitnes.Controllers
             {
                 try
                 {
-                    _context.Update(bloqueoHorario);
-                    await _context.SaveChangesAsync();
+                    if (await GuardarBloqueoAsync(bloqueoHorario, esNuevo: false))
+                        return RedirectToAction(nameof(Index));
                 }
                 catch (DbUpdateConcurrencyException)
                 {
@@ -117,8 +113,6 @@ namespace CrStudioFitnes.Controllers
                         return NotFound();
                     throw;
                 }
-
-                return RedirectToAction(nameof(Index));
             }
 
             var horas = await _context.HorasReserva
@@ -131,6 +125,102 @@ namespace CrStudioFitnes.Controllers
 
             return View(bloqueoHorario);
         }
+
+        // Consulta anticipada para el aviso en los formularios de creación y edición.
+        [HttpGet]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> GetConflictos(DateTime? fecha, int? idHora)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(new { message = "La fecha o la hora no son válidas." });
+
+            var cantidad = await ContarReservasEnConflictoAsync(fecha, idHora);
+            return Json(new { cantidad, message = MensajeConflicto(cantidad) });
+        }
+
+        private async Task<bool> GuardarBloqueoAsync(BloqueoHorario bloqueo, bool esNuevo)
+        {
+            if (!bloqueo.Fecha.HasValue && !bloqueo.IdHora.HasValue)
+            {
+                ModelState.AddModelError(string.Empty, "Seleccioná una fecha, una hora o ambas.");
+                return false;
+            }
+
+            bloqueo.Fecha = bloqueo.Fecha?.Date;
+            var strategy = _context.Database.CreateExecutionStrategy();
+
+            // Usar la misma protección de concurrencia que la creación de reservas.
+            // La consulta y el guardado deben pertenecer a una sola transacción.
+            return await strategy.ExecuteAsync(async () =>
+            {
+                // En un reintento, descartar cambios rastreados de la transacción anterior.
+                _context.ChangeTracker.Clear();
+                await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+                if (bloqueo.Activo)
+                {
+                    var cantidad = await ContarReservasEnConflictoAsync(bloqueo.Fecha, bloqueo.IdHora);
+                    if (cantidad > 0)
+                    {
+                        ModelState.AddModelError(string.Empty, MensajeConflicto(cantidad)!);
+                        return false;
+                    }
+                }
+
+                if (esNuevo)
+                    _context.Add(new BloqueoHorario
+                    {
+                        Fecha = bloqueo.Fecha,
+                        IdHora = bloqueo.IdHora,
+                        Motivo = bloqueo.Motivo,
+                        Activo = bloqueo.Activo
+                    });
+                else
+                    _context.Update(bloqueo);
+
+                await _context.SaveChangesAsync();
+                await tx.CommitAsync();
+                return true;
+            });
+        }
+
+        private async Task<int> ContarReservasEnConflictoAsync(DateTime? fecha, int? idHora)
+        {
+            if (!fecha.HasValue && !idHora.HasValue)
+                return 0;
+
+            var reservas = _context.Reservas.AsNoTracking().Where(r => r.Activa);
+
+            if (fecha.HasValue)
+            {
+                var dia = fecha.Value.Date;
+                reservas = reservas.Where(r => r.Fecha == dia);
+            }
+            else
+            {
+                // El bloqueo global por hora afecta todas las fechas futuras,
+                // no las reservas históricas que ya se realizaron.
+                var ahora = HorarioReservas.AhoraCostaRica;
+                var hoy = ahora.Date;
+                var horaActual = ahora.TimeOfDay;
+                reservas = reservas.Where(r => r.Fecha > hoy
+                    || (r.Fecha == hoy && r.HoraReserva.Hora >= horaActual));
+            }
+
+            if (idHora.HasValue)
+            {
+                var hora = idHora.Value;
+                reservas = reservas.Where(r => r.IdHora == hora);
+            }
+
+            return await reservas.CountAsync();
+        }
+
+        private static string? MensajeConflicto(int cantidad) =>
+            cantidad == 0 ? null
+                : cantidad == 1
+                    ? "Ya existe una reserva activa para la fecha u hora seleccionada. No se puede guardar el bloqueo."
+                    : $"Ya existen {cantidad} reservas activas para la fecha u hora seleccionada. No se puede guardar el bloqueo.";
 
         // GET: BloqueoHorarios/Delete/5
         public async Task<IActionResult> Delete(int? id)

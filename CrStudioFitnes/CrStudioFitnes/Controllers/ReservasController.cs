@@ -33,7 +33,7 @@ namespace CrStudioFitnes.Controllers
         [Authorize(Roles = "Usuario,Administrador,Entrenador")]
         public async Task<IActionResult> Index(int? year, int? month)
         {
-            var hoy = DateTime.Today;
+            var hoy = HorarioReservas.AhoraCostaRica.Date;
 
             int y = year ?? hoy.Year;
             int m = month ?? hoy.Month;
@@ -194,6 +194,7 @@ namespace CrStudioFitnes.Controllers
         // =========================================================
 
         [HttpGet]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
         [Authorize(Roles = "Usuario,Administrador,Entrenador")]
         public async Task<IActionResult> GetHorasDisponibles(
             string date,
@@ -322,6 +323,7 @@ namespace CrStudioFitnes.Controllers
 
             var dictUsuario = reservasUsuario.ToDictionary(x => x.IdHora, x => x.Count);
 
+            var ahora = HorarioReservas.AhoraCostaRica;
             var result = horasActivas.Select(h =>
             {
                 bool bloqueoGlobal = setGlobal.Contains(h.IdHora);
@@ -337,7 +339,17 @@ namespace CrStudioFitnes.Controllers
 
                 bool llena = totalReservasHora >= MAX_POR_HORA;
                 bool limiteUsuarioLleno = reservasDelUsuario >= limiteUsuarioPorHora;
-                bool disponible = !(bloqueoGlobal || bloqueoDia || llena || limiteUsuarioLleno);
+                bool fueraDePlazo = !HorarioReservas.CumpleAnticipacion(fecha, h.Hora, ahora);
+                bool disponible = !(bloqueoGlobal || bloqueoDia || llena || limiteUsuarioLleno || fueraDePlazo);
+                string? motivoNoDisponible = fueraDePlazo
+                    ? HorarioReservas.MensajeAnticipacion
+                    : bloqueoGlobal || bloqueoDia
+                        ? "Esta hora está bloqueada."
+                        : llena
+                            ? "Esta hora ya está llena."
+                            : limiteUsuarioLleno
+                                ? "El usuario ya alcanzó su límite de reservas para esta hora."
+                                : null;
 
                 return new
                 {
@@ -346,6 +358,8 @@ namespace CrStudioFitnes.Controllers
                         ? h.Hora.ToString(@"hh\:mm")
                         : h.Etiqueta,
                     disponible,
+                    fueraDePlazo,
+                    motivoNoDisponible,
                     esMia = reservasDelUsuario > 0,
                     misReservas = reservasDelUsuario,
                     limiteUsuario = limiteUsuarioPorHora,
@@ -736,7 +750,7 @@ namespace CrStudioFitnes.Controllers
             if (usuarioObjetivo == null)
                 return NotFound(new { message = "No se encontró el usuario seleccionado." });
 
-            var ahora = DateTime.Now;
+            var ahora = HorarioReservas.AhoraCostaRica;
 
             var reservasDb = await _context.Reservas
                 .AsNoTracking()
@@ -904,7 +918,7 @@ namespace CrStudioFitnes.Controllers
                     var fechaHoraReserva = reserva.Fecha.Date
                         .Add(reserva.HoraReserva.Hora);
 
-                    if (fechaHoraReserva < DateTime.Now.AddHours(1))
+                    if (fechaHoraReserva < HorarioReservas.AhoraCostaRica.AddHours(1))
                     {
                         result = BadRequest(new
                         {
@@ -1033,7 +1047,7 @@ namespace CrStudioFitnes.Controllers
                 .ToListAsync();
 
             var cultura = CultureInfo.GetCultureInfo("es-CR");
-            var ahora = DateTime.Now;
+            var ahora = HorarioReservas.AhoraCostaRica;
 
             var resultado = reservas.Select(r =>
             {
@@ -1097,6 +1111,9 @@ namespace CrStudioFitnes.Controllers
 
             await strategy.ExecuteAsync(async () =>
             {
+                // Si una operación simultánea obliga a reintentar la transacción,
+                // no reutilizar reservas pendientes ni lecciones descontadas en memoria.
+                _context.ChangeTracker.Clear();
                 await using var tx = await _context.Database.BeginTransactionAsync(
                     IsolationLevel.Serializable);
 
@@ -1136,7 +1153,7 @@ namespace CrStudioFitnes.Controllers
                     return;
                 }
 
-                var ahora = DateTime.Now;
+                var ahora = HorarioReservas.AhoraCostaRica;
 
                 if (fecha < ahora.Date)
                 {
@@ -1144,15 +1161,10 @@ namespace CrStudioFitnes.Controllers
                     return;
                 }
 
-                if (fecha == ahora.Date)
+                if (!HorarioReservas.CumpleAnticipacion(fecha, hora.Hora, ahora))
                 {
-                    var fechaHoraSlot = fecha.Add(hora.Hora);
-
-                    if (fechaHoraSlot <= ahora.AddMinutes(10))
-                    {
-                        resultado = (false, "No se puede reservar una hora que ya pasó.");
-                        return;
-                    }
+                    resultado = (false, HorarioReservas.MensajeAnticipacion);
+                    return;
                 }
 
                 bool blockedDay = await _context.BloqueosHorarios
@@ -1221,6 +1233,14 @@ namespace CrStudioFitnes.Controllers
                 if (paqueteActivo == null)
                 {
                     resultado = (false, "El usuario no tiene lecciones disponibles o su paquete no está vigente para esa fecha.");
+                    return;
+                }
+
+                // Revalidar inmediatamente antes de guardar: las consultas anteriores
+                // pueden haber tardado y el límite de una hora ya pudo vencer.
+                if (!HorarioReservas.CumpleAnticipacion(fecha, hora.Hora, HorarioReservas.AhoraCostaRica))
+                {
+                    resultado = (false, HorarioReservas.MensajeAnticipacion);
                     return;
                 }
 

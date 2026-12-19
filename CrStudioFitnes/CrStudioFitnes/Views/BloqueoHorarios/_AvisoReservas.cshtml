@@ -1,0 +1,46 @@
+<script>
+    (() => {
+        const fecha = document.querySelector('input[name="Fecha"]');
+        const hora = document.querySelector('select[name="IdHora"]');
+        const activo = document.querySelector('input[type="checkbox"][name="Activo"]');
+        const aviso = document.getElementById('avisoReservasBloqueo');
+        const url = '@Url.Action("GetConflictos", "BloqueoHorarios")';
+
+        if (!fecha || !hora || !activo || !aviso) return;
+
+        let solicitud = 0;
+
+        async function consultarReservas() {
+            const actual = ++solicitud;
+            aviso.classList.add('d-none');
+            aviso.textContent = '';
+
+            if (!activo.checked || (!fecha.value && !hora.value)) return;
+
+            const params = new URLSearchParams();
+            if (fecha.value) params.set('fecha', fecha.value);
+            if (hora.value) params.set('idHora', hora.value);
+
+            try {
+                const respuesta = await fetch(url + '?' + params.toString(), { cache: 'no-store' });
+                if (!respuesta.ok) throw new Error('No se pudieron consultar las reservas.');
+                const datos = await respuesta.json();
+
+                if (actual !== solicitud) return;
+                if (datos.cantidad > 0) {
+                    aviso.textContent = datos.message;
+                    aviso.classList.remove('d-none');
+                }
+            } catch {
+                if (actual !== solicitud) return;
+                aviso.textContent = 'No se pudo comprobar la disponibilidad. Se verificará al guardar el bloqueo.';
+                aviso.classList.remove('d-none');
+            }
+        }
+
+        fecha.addEventListener('change', consultarReservas);
+        hora.addEventListener('change', consultarReservas);
+        activo.addEventListener('change', consultarReservas);
+        consultarReservas();
+    })();
+</script>
